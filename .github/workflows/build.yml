@@ -1,0 +1,46 @@
+name: Build
+on: [push, pull_request, workflow_dispatch]
+permissions:
+    contents: read # to fetch code (actions/checkout)
+
+jobs:
+    build:
+        name: Build calibre on ${{ matrix.os }}
+        runs-on: ${{ matrix.os }}
+        strategy:
+            fail-fast: false
+            matrix:
+                os: [ubuntu-latest, windows-latest]
+        steps:
+            - name: Checkout source code
+              uses: actions/checkout@v7.0.1
+              with:
+                fetch-depth: 10
+                persist-credentials: false
+
+            - name: Set up Python
+              uses: actions/setup-python@v7.1.0
+              with:
+                python-version: "3.14"
+
+            # Linux: downloads the sw dependency bundle and installs system
+            # packages. Windows: downloads the prebuilt windows sw bundle
+            # (python, Qt, compilers, libraries) to C:\r\sw64\sw
+            - name: Install calibre build dependencies
+              run: python setup/unix-ci.py install
+
+            # Compiles the C/C++ and sip extensions, the GUI forms, and the
+            # resources (translations, icons, recipes) via setup.py bootstrap
+            - name: Build calibre
+              run: python setup/unix-ci.py bootstrap
+
+            - name: Upload build artifacts
+              uses: actions/upload-artifact@v4
+              with:
+                name: calibre-build-${{ matrix.os }}
+                path: |
+                    src/calibre/plugins/
+                    resources/
+                    !resources/images/
+                if-no-files-found: error
+                retention-days: 14
