@@ -1,6 +1,7 @@
 import os
 import runpy
 import sys
+import types
 
 ROOT = os.path.abspath(os.environ['BYPY_ROOT'])
 os.environ['BYPY_ROOT'] = ROOT
@@ -85,8 +86,26 @@ if constants.iswindows:
             kwargs['run_name'] = 'calibre_ci_package'
             namespace = original_run_path(path, *args, **kwargs)
             entry_point = namespace['main']
-            entry_point.__globals__['build_portable'] = skip_portable_build
-            entry_point.__globals__['build_portable_installer'] = skip_portable_build
+            packaging_globals = entry_point.__globals__
+            packaging_globals['build_portable'] = skip_portable_build
+            packaging_globals['build_portable_installer'] = skip_portable_build
+
+            # The packaging script takes the first CRT match. Hosted runners
+            # can contain several versions, so return the newest first.
+            real_glob = packaging_globals['glob'].glob
+
+            def glob_with_latest_crt(pattern: str, *args: object, **kwargs: object) -> list[str]:
+                matches = real_glob(pattern, *args, **kwargs)
+                if matches and os.path.basename(pattern) == '*.CRT':
+                    def version(path: str) -> tuple[int, ...]:
+                        version_dir = os.path.dirname(os.path.dirname(path))
+                        return tuple(int(x) for x in os.path.basename(version_dir).split('.'))
+
+                    matches.sort(key=version, reverse=True)
+                    print('Using Visual Studio CRT:', matches[0])
+                return matches
+
+            packaging_globals['glob'] = types.SimpleNamespace(glob=glob_with_latest_crt)
             entry_point()
             return namespace
         return original_run_path(path, *args, **kwargs)
