@@ -38,12 +38,18 @@ main.islinux = False
 if constants.islinux:
     prefix = constants.PREFIX
     default_pc_path = os.path.join(prefix, 'lib', 'pkgconfig')
-    configured_pc_path = os.environ.get('PKG_CONFIG_PATH') or default_pc_path
+    configured_pc_path = os.environ.get('PKG_CONFIG_PATH', '')
     constants.worker_env['PKG_CONFIG_PATH'] = os.pathsep.join(
-        dict.fromkeys((
-            configured_pc_path,
-            os.path.join(prefix, 'ffmpeg', 'lib', 'pkgconfig'),
-        ))
+        dict.fromkeys(
+            filter(
+                None,
+                (
+                    configured_pc_path,
+                    default_pc_path,
+                    os.path.join(prefix, 'ffmpeg', 'lib', 'pkgconfig'),
+                ),
+            )
+        )
     )
 
 if constants.iswindows:
