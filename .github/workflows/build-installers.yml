@@ -146,13 +146,30 @@ jobs:
               run: |
                   $msi = Get-ChildItem 'C:\r\sw64\dist\*.msi' | Select-Object -First 1
                   if ($null -eq $msi) { throw 'The MSI was not created' }
-                  $arguments = '/i "{0}" /qn /norestart' -f $msi.FullName
+                  $log = "$env:RUNNER_TEMP\msi-install.log"
+                  $arguments = '/i "{0}" /qn /norestart /L*v "{1}"' -f $msi.FullName, $log
                   $process = Start-Process -FilePath 'msiexec.exe' -ArgumentList $arguments -Wait -PassThru
-                  if ($process.ExitCode -notin 0, 3010) { throw "msiexec failed with exit code $($process.ExitCode)" }
-                  & 'C:\Program Files\Calibre2\calibre-debug.exe' --version
-                  if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+                  Write-Host "msiexec exit code: $($process.ExitCode)"
+                  if ($process.ExitCode -notin 0, 3010) {
+                      Get-Content $log -Tail 80
+                      throw "msiexec failed with exit code $($process.ExitCode)"
+                  }
+                  $debugExe = 'C:\Program Files\Calibre2\calibre-debug.exe'
+                  if (-not (Test-Path $debugExe)) {
+                      Get-ChildItem 'C:\Program Files' -Filter 'calibre-debug.exe' -Recurse -ErrorAction SilentlyContinue | Select-Object -ExpandProperty FullName
+                      throw "calibre-debug.exe was not found at $debugExe"
+                  }
+                  $output = & $debugExe --version 2>&1
+                  $exitCode = $LASTEXITCODE
+                  $output | Write-Host
+                  Write-Host "calibre-debug exit code: $exitCode"
+                  if ($exitCode -ne 0) {
+                      Get-Content $log -Tail 80
+                      exit $exitCode
+                  }
 
             - name: Upload the Windows installer
+              if: always()
               uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
               with:
                   name: calibre-windows-msi-${{ github.sha }}
