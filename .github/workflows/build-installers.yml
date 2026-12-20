@@ -1,0 +1,161 @@
+name: Build installers
+
+on:
+    workflow_dispatch:
+
+permissions:
+    contents: read
+
+env:
+    BYPY_COMMIT: 0da799896f14f35f8cf47f582f36ffa44c2d900b
+
+jobs:
+    linux-deb:
+        name: Linux .deb
+        runs-on: ubuntu-24.04
+        timeout-minutes: 60
+        env:
+            BYPY_ROOT: /
+            BYPY_ARCH: '64'
+        steps:
+            - name: Checkout source code
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  fetch-depth: 1
+                  persist-credentials: false
+
+            - name: Set up Python
+              uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+              with:
+                  python-version: '3.14'
+
+            - name: Install calibre build dependencies
+              run: python setup/unix-ci.py install
+
+            - name: Bootstrap calibre
+              run: python setup/unix-ci.py bootstrap
+
+            - name: Prepare the pinned bypy source tree
+              run: |
+                  set -euxo pipefail
+                  mkdir -p "$RUNNER_TEMP/bypy"
+                  curl -fL --retry 3 "https://github.com/kovidgoyal/bypy/archive/${BYPY_COMMIT}.tar.gz" -o "$RUNNER_TEMP/bypy.tar.gz"
+                  tar -xzf "$RUNNER_TEMP/bypy.tar.gz" --strip-components=1 -C "$RUNNER_TEMP/bypy"
+                  sudo ln -s "$GITHUB_WORKSPACE" /src
+                  sudo ln -s "$RUNNER_TEMP/bypy" /bypy
+
+            - name: Build the Linux tarball
+              env:
+                  PATH: /sw/sw/bin:/sw/sw/qt/bin:/usr/local/bin:/usr/bin:/bin
+                  LD_LIBRARY_PATH: /sw/sw/qt/lib:/sw/sw/ffmpeg/lib:/sw/sw/lib
+              run: /sw/sw/bin/python .github/workflows/ci_package.py --skip-tests --compression-level 6
+
+            - name: Smoke test the tarball and build the .deb
+              run: |
+                  set -euxo pipefail
+                  mkdir -p "$RUNNER_TEMP/smoke"
+                  tar -xJf /sw/dist/calibre-*-x86_64.txz -C "$RUNNER_TEMP/smoke"
+                  "$RUNNER_TEMP/smoke/calibre-debug" --version
+                  python3 .github/workflows/ci_deb.py --tarball /sw/dist/calibre-*-x86_64.txz --output-dir "$RUNNER_TEMP/package"
+
+            - name: Test the .deb installation
+              run: |
+                  set -euxo pipefail
+                  sudo dpkg -i "$RUNNER_TEMP"/package/*.deb || sudo apt-get -f install -y
+                  calibre-ci-debug --version
+                  QT_QPA_PLATFORM=offscreen calibre-ci --version
+
+            - name: Upload the Linux installer
+              uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+              with:
+                  name: calibre-linux-deb-${{ github.sha }}
+                  path: ${{ runner.temp }}/package/*.deb
+                  if-no-files-found: error
+                  retention-days: 14
+
+    windows-msi:
+        name: Windows MSI (unsigned)
+        runs-on: windows-2022
+        timeout-minutes: 60
+        defaults:
+            run:
+                shell: pwsh
+        env:
+            BYPY_ROOT: 'C:\r'
+            BUILD_ARCH: '64'
+            MESA: 'C:\mesa'
+            MESA_SHA256: c61f801c1760aa24b02c7a8354323cddf368b86f8f5c34b50b3b224f7d728afd
+        steps:
+            - name: Checkout source code
+              uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              with:
+                  fetch-depth: 1
+                  persist-credentials: false
+
+            - name: Set up Python
+              uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+              with:
+                  python-version: '3.14'
+
+            - name: Install calibre build dependencies
+              run: python setup/unix-ci.py install
+
+            - name: Bootstrap calibre
+              run: python setup/unix-ci.py bootstrap
+
+            - name: Install the pinned WiX toolset
+              run: |
+                  dotnet tool install --global wix --version 6.0.2
+                  if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+                  $wix = "$env:USERPROFILE\.dotnet\tools\wix.exe"
+                  & $wix extension add -g WixToolset.Util.wixext/6.0.2
+                  if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+                  & $wix extension add -g WixToolset.UI.wixext/6.0.2
+                  if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+            - name: Install Mesa software OpenGL
+              run: |
+                  $archive = "$env:RUNNER_TEMP\opengl32sw.7z"
+                  curl.exe -fL --retry 3 'https://download.qt.io/development_releases/prebuilt/llvmpipe/windows/opengl32sw-64-mesa_11_2_2-signed_sha256.7z' -o $archive
+                  if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+                  $actual = (Get-FileHash -Algorithm SHA256 $archive).Hash.ToLowerInvariant()
+                  if ($actual -ne $env:MESA_SHA256) { throw "Mesa SHA-256 mismatch: $actual" }
+                  New-Item -ItemType Directory -Force 'C:\mesa\64' | Out-Null
+                  & 'C:\Program Files\7-Zip\7z.exe' x $archive "-oC:\mesa\64" -y
+                  if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+                  if (-not (Test-Path 'C:\mesa\64\opengl32sw.dll')) { throw 'opengl32sw.dll was not extracted' }
+
+            - name: Prepare the pinned bypy source tree
+              run: |
+                  if (Test-Path 'C:\r\src') { Remove-Item -Recurse -Force 'C:\r\src' }
+                  if (Test-Path 'C:\r\bypy') { Remove-Item -Recurse -Force 'C:\r\bypy' }
+                  robocopy "$env:GITHUB_WORKSPACE" 'C:\r\src' /E /XD '.git' /NFL /NDL /NJH /NJS /NC /NS
+                  if ($LASTEXITCODE -gt 7) { exit $LASTEXITCODE }
+                  curl.exe -fL --retry 3 "https://github.com/kovidgoyal/bypy/archive/$env:BYPY_COMMIT.tar.gz" -o "$env:RUNNER_TEMP\bypy.tar.gz"
+                  if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+                  New-Item -ItemType Directory -Force 'C:\r\bypy' | Out-Null
+                  tar -xzf "$env:RUNNER_TEMP\bypy.tar.gz" --strip-components=1 -C 'C:\r\bypy'
+                  if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+            - name: Build the unsigned MSI
+              run: |
+                  & 'C:\r\sw64\sw\private\python\python.exe' 'C:\r\src\.github\workflows\ci_package.py' --skip-tests --compression-level 5
+                  if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+            - name: Test the MSI installation
+              run: |
+                  $msi = Get-ChildItem 'C:\r\sw64\dist\*.msi' | Select-Object -First 1
+                  if ($null -eq $msi) { throw 'The MSI was not created' }
+                  $arguments = '/i "{0}" /qn /norestart' -f $msi.FullName
+                  $process = Start-Process -FilePath 'msiexec.exe' -ArgumentList $arguments -Wait -PassThru
+                  if ($process.ExitCode -notin 0, 3010) { throw "msiexec failed with exit code $($process.ExitCode)" }
+                  & 'C:\Program Files\Calibre2\calibre-debug.exe' --version
+                  if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+            - name: Upload the Windows installer
+              uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+              with:
+                  name: calibre-windows-msi-${{ github.sha }}
+                  path: C:/r/sw64/dist/*.msi
+                  if-no-files-found: error
+                  retention-days: 14
